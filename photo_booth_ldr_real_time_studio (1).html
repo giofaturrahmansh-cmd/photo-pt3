@@ -1,0 +1,1010 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Photo Booth LDR — Real-Time Studio</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- PeerJS untuk koneksi WebRTC Real-Time -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- Google Fonts: Inter & Playfair Display -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,600;1,400&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+    body {
+      font-family: 'Inter', sans-serif;
+      background: radial-gradient(circle at top right, #23192d 0%, #0d0c13 55%, #07070a 100%);
+      color: #f4f2f7;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+    .font-serif-title {
+      font-family: 'Playfair Display', serif;
+    }
+    .glass-card {
+      background: rgba(255, 255, 255, 0.04);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+    }
+    .mirror {
+      transform: scaleX(-1);
+    }
+    /* Filter visual untuk live preview video */
+    .filter-normal { filter: none; }
+    .filter-bw { filter: grayscale(100%) contrast(1.1); }
+    .filter-vintage { filter: sepia(0.45) contrast(1.05) brightness(0.95) saturate(1.2); }
+    .filter-soft { filter: brightness(1.06) contrast(0.92) saturate(1.08); }
+
+    /* Efek Flash Putih saat Jepret */
+    #flashOverlay {
+      position: fixed;
+      inset: 0;
+      background: #ffffff;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 9999;
+      transition: opacity 0.12s ease-out;
+    }
+    #flashOverlay.active {
+      opacity: 0.92;
+      transition: none;
+    }
+    /* Custom scrollbar halus */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.18); border-radius: 99px; }
+  </style>
+</head>
+<body class="antialiased selection:bg-rose-500/30 selection:text-rose-200">
+  <!-- Overlay Flash Kamera -->
+  <div id="flashOverlay"></div>
+
+  <!-- Toast / Message Box (Pengganti alert) -->
+  <div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 hidden px-5 py-3 rounded-2xl bg-zinc-900/95 border border-white/15 text-sm text-white shadow-2xl backdrop-blur-md transition-all duration-300 flex items-center gap-2 max-w-[90vw] text-center">
+    <span id="toastIcon">✨</span>
+    <span id="toastText">Notifikasi</span>
+  </div>
+
+  <!-- Container Utama -->
+  <div class="max-w-6xl mx-auto px-4 py-5 sm:py-8">
+    <!-- Header -->
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+      <div>
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/10 border border-rose-400/25 text-rose-300 text-xs font-medium mb-2">
+          <span class="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse"></span>
+          Siap GitHub Pages • Tanpa Login
+        </div>
+        <h1 class="text-2xl sm:text-3xl font-bold tracking-tight flex items-center gap-2">
+          <span class="font-serif-title italic text-rose-200">Photo Booth</span> LDR
+        </h1>
+        <p class="text-xs sm:text-sm text-zinc-400">Real-Time Studio &amp; Mode Upload Strip Dua Hati</p>
+      </div>
+
+      <!-- Tab Mode Switcher -->
+      <div class="glass-card p-1.5 rounded-2xl inline-flex w-full sm:w-auto">
+        <button id="tabRealtime" onclick="switchMode('realtime')" class="flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-gradient-to-r from-rose-500 to-fuchsia-600 text-white shadow-lg">
+          🎥 Real-Time Room
+        </button>
+        <button id="tabUpload" onclick="switchMode('upload')" class="flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all text-zinc-300 hover:text-white">
+          🖼️ Upload / Solo
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <!-- KOLOM KIRI: Studio Kamera / Koneksi / Upload -->
+      <div class="lg:col-span-7 space-y-5">
+
+        <!-- PANEL 1: KONEKSI REAL-TIME (Hanya tampil di mode realtime) -->
+        <section id="realtimePanel" class="glass-card rounded-3xl p-4 sm:p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full bg-zinc-500" id="statusDot"></span>
+              Status: <span id="statusText" class="text-zinc-300 font-normal">Idle (Belum terhubung)</span>
+            </h2>
+            <button id="btnResetRoom" onclick="resetRoom()" class="hidden text-xs px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-200 transition">
+              🔄 Reset Room
+            </button>
+          </div>
+
+          <!-- Kotak Peringatan Error / Timeout -->
+          <div id="errorBox" class="hidden rounded-2xl p-3.5 bg-red-500/10 border border-red-400/30 text-xs text-red-200 space-y-2">
+            <p id="errorMessage" class="leading-relaxed"></p>
+            <div class="flex flex-wrap gap-2 pt-1">
+              <button onclick="resetRoom()" class="px-3 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-100 font-medium transition">Coba Lagi</button>
+              <button onclick="switchMode('upload')" class="px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-medium transition">Pindah ke Mode Upload / Solo</button>
+            </div>
+          </div>
+
+          <!-- Kontrol Buat / Gabung Room -->
+          <div id="roomControls" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button onclick="createRoom()" class="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-rose-500 to-pink-600 hover:from-rose-400 hover:to-pink-500 text-white font-semibold text-sm shadow-lg shadow-rose-900/30 transition active:scale-[0.98]">
+              ✨ Buat Room Baru
+            </button>
+            <div class="flex gap-2">
+              <input id="joinCodeInput" type="text" maxlength="6" placeholder="KODE" class="w-full px-3.5 py-2.5 rounded-2xl bg-black/40 border border-white/15 text-sm font-mono uppercase tracking-widest text-white placeholder:text-zinc-500 focus:outline-none focus:border-rose-400" />
+              <button onclick="joinRoom()" class="shrink-0 px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-white font-semibold text-sm transition active:scale-[0.98]">
+                Gabung
+              </button>
+            </div>
+          </div>
+
+          <!-- Info Kode Room Aktif (saat host) -->
+          <div id="activeRoomInfo" class="hidden rounded-2xl p-3.5 bg-emerald-500/10 border border-emerald-400/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p class="text-[11px] uppercase tracking-wider text-emerald-300/90 font-semibold">Kode Room Kamu</p>
+              <p id="displayRoomCode" class="text-xl font-mono font-bold tracking-widest text-white">----</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button onclick="copyRoomCode()" class="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition">📋 Salin Kode</button>
+              <button onclick="copyInviteLink()" class="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-xs font-semibold text-white transition">🔗 Salin Link Undangan</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- PANEL 2: PANDUAN IZIN KAMERA (tampil jika kamera gagal/ditolak) -->
+        <div id="camPermissionNotice" class="hidden glass-card rounded-2xl p-4 border-amber-400/30 bg-amber-500/10 text-xs text-amber-100 space-y-1.5">
+          <p class="font-semibold text-amber-200">⚠️ Akses kamera belum diizinkan atau tidak tersedia</p>
+          <p><strong>Chrome (HP/Laptop):</strong> Klik ikon gembok / pengaturan situs di sebelah kiri URL → Izinkan <em>Camera</em> → Refresh halaman.</p>
+          <p><strong>Safari (iPhone):</strong> Buka <em>aA</em> di address bar → <em>Website Settings</em> → <em>Camera: Allow</em>. Jika tidak ingin pakai kamera, gunakan tab <strong>Upload / Solo</strong>.</p>
+        </div>
+
+        <!-- PANEL 3: LIVE CAMERA STUDIO (Side-by-Side LDR View) -->
+        <section class="glass-card rounded-3xl p-4 sm:p-5 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold text-zinc-100">Studio Kamera</h2>
+            <div class="flex items-center gap-2">
+              <button onclick="toggleMirror()" id="btnMirror" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-zinc-200 transition">
+                🪞 Mirror: ON
+              </button>
+              <button onclick="flipCamera()" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-zinc-200 transition">
+                🔄 Ganti Kamera
+              </button>
+              <button onclick="startCamera()" id="btnStartCam" class="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-xs font-medium text-rose-200 transition">
+                Aktifkan Kamera
+              </button>
+            </div>
+          </div>
+
+          <!-- Grid 2 Kamera -->
+          <div class="relative grid grid-cols-2 gap-3">
+            <!-- Overlay Hitung Mundur -->
+            <div id="countdownOverlay" class="hidden absolute inset-0 z-20 flex items-center justify-center bg-black/45 rounded-2xl backdrop-blur-[2px]">
+              <span id="countdownNumber" class="text-7xl sm:text-8xl font-bold text-white drop-shadow-[0_0_24px_rgba(244,63,94,0.85)]">3</span>
+            </div>
+
+            <!-- Kamera Kamu -->
+            <div class="relative aspect-[3/4] rounded-2xl overflow-hidden bg-zinc-950 border border-white/10">
+              <video id="localVideo" autoplay playsinline muted class="w-full h-full object-cover mirror filter-normal"></video>
+              <div class="absolute bottom-2 left-2 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur text-[10px] font-medium text-white">Kamu</div>
+            </div>
+
+            <!-- Kamera Pasangan -->
+            <div class="relative aspect-[3/4] rounded-2xl overflow-hidden bg-zinc-950 border border-white/10 flex items-center justify-center">
+              <video id="remoteVideo" autoplay playsinline class="w-full h-full object-cover mirror filter-normal hidden"></video>
+              <div id="remotePlaceholder" class="text-center px-3 space-y-1.5">
+                <div class="text-2xl">💌</div>
+                <p id="remotePlaceholderText" class="text-[11px] text-zinc-400">Menunggu pasangan tersambung</p>
+              </div>
+              <div class="absolute bottom-2 left-2 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur text-[10px] font-medium text-white">Pasangan</div>
+            </div>
+          </div>
+
+          <!-- Tombol Jepret Utama -->
+          <div id="captureBar" class="flex flex-col sm:flex-row gap-3 pt-1">
+            <button onclick="triggerCaptureSession()" id="btnSnapAll" class="flex-1 py-3.5 px-5 rounded-2xl bg-gradient-to-r from-rose-500 via-pink-500 to-fuchsia-600 hover:brightness-110 text-white font-bold text-sm shadow-lg shadow-rose-900/40 transition active:scale-[0.98]">
+              📸 Ambil Photo Strip (3-2-1!)
+            </button>
+            <button onclick="clearCapturedPhotos()" class="px-4 py-3.5 rounded-2xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-zinc-200 transition">
+              Hapus Foto
+            </button>
+          </div>
+        </section>
+
+        <!-- PANEL 4: MODE UPLOAD / SOLO (Selalu bisa diisi manual per slot) -->
+        <section id="uploadPanel" class="hidden glass-card rounded-3xl p-4 sm:p-5 space-y-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-semibold text-zinc-100">Isi Slot Foto Manual (Upload / Kamera Solo)</h2>
+              <p class="text-xs text-zinc-400">Cocok saat koneksi PeerJS sedang terbatas. Dijamin 100% jalan offline/online.</p>
+            </div>
+          </div>
+
+          <!-- Slot-slot dinamis berdasarkan pilihan 2-Cut / 3-Cut / 4-Cut -->
+          <div id="manualSlotsContainer" class="space-y-3"></div>
+        </section>
+      </div>
+
+      <!-- KOLOM KANAN: Kustomisasi & Preview Canvas Photo Strip -->
+      <div class="lg:col-span-5 space-y-5">
+        <section class="glass-card rounded-3xl p-4 sm:p-5 space-y-4">
+          <h2 class="text-sm font-semibold text-zinc-100">Kustomisasi Frame &amp; Filter</h2>
+
+          <!-- Layout -->
+          <div class="space-y-1.5">
+            <label class="text-xs text-zinc-400 font-medium">Layout Strip</label>
+            <div class="grid grid-cols-3 gap-2">
+              <button onclick="setLayout(2)" data-layout="2" class="layout-btn py-2 rounded-xl text-xs font-semibold border border-white/10 bg-white/5 text-zinc-300 transition">2-Cut</button>
+              <button onclick="setLayout(3)" data-layout="3" class="layout-btn py-2 rounded-xl text-xs font-semibold border border-rose-400 bg-rose-500/20 text-rose-200 transition">3-Cut</button>
+              <button onclick="setLayout(4)" data-layout="4" class="layout-btn py-2 rounded-xl text-xs font-semibold border border-white/10 bg-white/5 text-zinc-300 transition">4-Cut</button>
+            </div>
+          </div>
+
+          <!-- Tema Warna Frame -->
+          <div class="space-y-1.5">
+            <label class="text-xs text-zinc-400 font-medium">Tema Frame</label>
+            <div class="grid grid-cols-3 sm:grid-cols-6 gap-2" id="themeButtons"></div>
+          </div>
+
+          <!-- Filter -->
+          <div class="space-y-1.5">
+            <label class="text-xs text-zinc-400 font-medium">Filter Kamera &amp; Foto</label>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <button onclick="setFilter('normal')" data-filter="normal" class="filter-btn py-2 rounded-xl text-xs font-medium border border-rose-400 bg-rose-500/20 text-rose-200 transition">Normal</button>
+              <button onclick="setFilter('bw')" data-filter="bw" class="filter-btn py-2 rounded-xl text-xs font-medium border border-white/10 bg-white/5 text-zinc-300 transition">B&amp;W</button>
+              <button onclick="setFilter('vintage')" data-filter="vintage" class="filter-btn py-2 rounded-xl text-xs font-medium border border-white/10 bg-white/5 text-zinc-300 transition">Warm Vintage</button>
+              <button onclick="setFilter('soft')" data-filter="soft" class="filter-btn py-2 rounded-xl text-xs font-medium border border-white/10 bg-white/5 text-zinc-300 transition">Soft Glow</button>
+            </div>
+          </div>
+
+          <!-- Caption & Tanggal -->
+          <div class="space-y-1.5">
+            <label for="captionInput" class="text-xs text-zinc-400 font-medium">Teks Caption di Bawah Strip</label>
+            <input id="captionInput" type="text" maxlength="40" value="Us &amp; Distance • 2026" oninput="renderStrip()" class="w-full px-3.5 py-2.5 rounded-2xl bg-black/40 border border-white/15 text-xs sm:text-sm text-white focus:outline-none focus:border-rose-400" />
+          </div>
+        </section>
+
+        <!-- Preview Hasil Canvas -->
+        <section class="glass-card rounded-3xl p-4 sm:p-5 space-y-4 flex flex-col items-center">
+          <div class="w-full flex items-center justify-between">
+            <h2 class="text-sm font-semibold text-zinc-100">Preview Photo Strip</h2>
+            <span class="text-[11px] text-zinc-400" id="stripDateBadge"></span>
+          </div>
+
+          <div class="w-full flex justify-center bg-black/30 rounded-2xl p-4 border border-white/5">
+            <canvas id="stripCanvas" class="max-w-full h-auto rounded-lg shadow-2xl" style="max-height: 560px;"></canvas>
+          </div>
+
+          <button onclick="downloadStrip()" class="w-full py-3.5 px-5 rounded-2xl bg-white text-zinc-950 hover:bg-rose-50 font-bold text-sm shadow-xl transition active:scale-[0.98] flex items-center justify-center gap-2">
+            ⬇️ Download PNG (Resolusi Tinggi)
+          </button>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================
+    // STATE APLIKASI
+    // =========================================================
+    const state = {
+      mode: 'realtime', // 'realtime' | 'upload'
+      layout: 3, // 2, 3, 4 cut
+      theme: 'midnight',
+      filter: 'normal',
+      isMirrored: true,
+      facingMode: 'user',
+      localStream: null,
+      remoteStream: null,
+      peer: null,
+      dataConn: null,
+      mediaCall: null,
+      roomCode: '',
+      connectTimer: null,
+      isCapturing: false,
+      // Array gambar hasil jepret/upload (masing-masing elemen { me: Image|null, partner: Image|null })
+      slots: [
+        { me: null, partner: null },
+        { me: null, partner: null },
+        { me: null, partner: null },
+        { me: null, partner: null }
+      ]
+    };
+
+    const THEMES = {
+      white:    { label: 'Classic White',  bg: '#FFFFFF', text: '#1F1F24', sub: '#6E6E77', border: '#E5E7EB', swatch: '#FFFFFF' },
+      midnight: { label: 'Midnight Black', bg: '#111116', text: '#F8F7FA', sub: '#9CA3AF', border: '#27272E', swatch: '#18181F' },
+      pink:     { label: 'Soft Pink',      bg: '#FDE8EE', text: '#5A2838', sub: '#9A5B6F', border: '#F7C9D6', swatch: '#F7B8CB' },
+      cream:    { label: 'Vintage Cream',  bg: '#F5EFE0', text: '#3F3528', sub: '#7C6D59', border: '#E3D6BE', swatch: '#E9DEC5' },
+      lavender: { label: 'Lavender',       bg: '#EFEAF8', text: '#3A2E58', sub: '#6D5C94', border: '#DCD1F0', swatch: '#C9B9EA' },
+      matcha:   { label: 'Matcha',         bg: '#E8F0E6', text: '#263A24', sub: '#567252', border: '#CEDDC9', swatch: '#B9D1B3' }
+    };
+
+    const FILTER_CSS = {
+      normal:  'none',
+      bw:      'grayscale(100%) contrast(1.1)',
+      vintage: 'sepia(0.45) contrast(1.05) brightness(0.95) saturate(1.2)',
+      soft:    'brightness(1.06) contrast(0.92) saturate(1.08)'
+    };
+
+    // =========================================================
+    // INISIALISASI
+    // =========================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      initThemeButtons();
+      renderManualSlots();
+      updateDateBadge();
+      renderStrip();
+
+      // Cek apakah dibuka dengan link undangan ?room=KODE
+      const params = new URLSearchParams(window.location.search);
+      const urlRoom = params.get('room');
+      if (urlRoom) {
+        const cleanCode = urlRoom.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+        if (cleanCode) {
+          document.getElementById('joinCodeInput').value = cleanCode;
+          showToast(`Kode room ${cleanCode} terdeteksi! Klik Gabung untuk terhubung.`, '🔗');
+        }
+      }
+    });
+
+    function showToast(msg, icon = '✨') {
+      const toast = document.getElementById('toast');
+      document.getElementById('toastIcon').textContent = icon;
+      document.getElementById('toastText').textContent = msg;
+      toast.classList.remove('hidden');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => toast.classList.add('hidden'), 3200);
+    }
+
+    function updateDateBadge() {
+      const now = new Date();
+      const str = now.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+      document.getElementById('stripDateBadge').textContent = str;
+    }
+
+    // =========================================================
+    // SWITCH MODE (REAL-TIME vs UPLOAD/SOLO)
+    // =========================================================
+    function switchMode(mode) {
+      state.mode = mode;
+      const tabRT = document.getElementById('tabRealtime');
+      const tabUP = document.getElementById('tabUpload');
+      const panelRT = document.getElementById('realtimePanel');
+      const panelUP = document.getElementById('uploadPanel');
+      const remotePlaceholderText = document.getElementById('remotePlaceholderText');
+
+      if (mode === 'realtime') {
+        tabRT.className = 'flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-gradient-to-r from-rose-500 to-fuchsia-600 text-white shadow-lg';
+        tabUP.className = 'flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all text-zinc-300 hover:text-white';
+        panelRT.classList.remove('hidden');
+        panelUP.classList.add('hidden');
+        remotePlaceholderText.textContent = 'Menunggu pasangan tersambung';
+      } else {
+        tabUP.className = 'flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-gradient-to-r from-rose-500 to-fuchsia-600 text-white shadow-lg';
+        tabRT.className = 'flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition-all text-zinc-300 hover:text-white';
+        panelRT.classList.add('hidden');
+        panelUP.classList.remove('hidden');
+        remotePlaceholderText.textContent = 'Mode Upload / Solo aktif';
+        renderManualSlots();
+      }
+    }
+
+    // =========================================================
+    // KAMERA LOKAL (GETUSERMEDIA, MIRROR, FLIP)
+    // =========================================================
+    async function startCamera() {
+      const notice = document.getElementById('camPermissionNotice');
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('Browser ini tidak mendukung akses kamera.');
+        }
+        if (state.localStream) {
+          state.localStream.getTracks().forEach(t => t.stop());
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: state.facingMode, width: { ideal: 720 }, height: { ideal: 960 } },
+          audio: false
+        });
+        state.localStream = stream;
+        const localVideo = document.getElementById('localVideo');
+        localVideo.srcObject = stream;
+        notice.classList.add('hidden');
+        document.getElementById('btnStartCam').textContent = 'Kamera Aktif';
+        return stream;
+      } catch (err) {
+        console.warn('Camera error:', err);
+        notice.classList.remove('hidden');
+        showToast('Kamera belum diizinkan. Cek panduan atau pakai Mode Upload.', '⚠️');
+        return null;
+      }
+    }
+
+    function toggleMirror() {
+      state.isMirrored = !state.isMirrored;
+      document.getElementById('btnMirror').textContent = `🪞 Mirror: ${state.isMirrored ? 'ON' : 'OFF'}`;
+      document.getElementById('localVideo').classList.toggle('mirror', state.isMirrored);
+    }
+
+    async function flipCamera() {
+      state.facingMode = state.facingMode === 'user' ? 'environment' : 'user';
+      state.isMirrored = state.facingMode === 'user';
+      document.getElementById('btnMirror').textContent = `🪞 Mirror: ${state.isMirrored ? 'ON' : 'OFF'}`;
+      document.getElementById('localVideo').classList.toggle('mirror', state.isMirrored);
+      await startCamera();
+    }
+
+    // =========================================================
+    // PEERJS REAL-TIME CONNECTION (STUN + TIMEOUT 15 DETIK)
+    // =========================================================
+    const PEER_CONFIG = {
+      debug: 1,
+      config: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:stun2.l.google.com:19302' }
+        ]
+      }
+    };
+
+    function setConnectionStatus(label, colorClass = 'bg-zinc-500') {
+      document.getElementById('statusText').textContent = label;
+      document.getElementById('statusDot').className = `w-2.5 h-2.5 rounded-full ${colorClass}`;
+    }
+
+    function showError(message) {
+      document.getElementById('errorMessage').textContent = message;
+      document.getElementById('errorBox').classList.remove('hidden');
+      document.getElementById('btnResetRoom').classList.remove('hidden');
+      setConnectionStatus('Gagal / Error', 'bg-red-500');
+      clearTimeout(state.connectTimer);
+    }
+
+    function hideError() {
+      document.getElementById('errorBox').classList.add('hidden');
+    }
+
+    function generateRoomCode() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let code = '';
+      for (let i = 0; i < 5; i++) code += chars[Math.floor(Math.random() * chars.length)];
+      return code;
+    }
+
+    function startConnectTimeout(label = 'Koneksi ke pasangan melewati 15 detik.') {
+      clearTimeout(state.connectTimer);
+      state.connectTimer = setTimeout(() => {
+        if (!state.dataConn || !state.dataConn.open) {
+          showError(`${label} Jaringan/NAT mungkin membatasi WebRTC PeerJS. Coba matikan VPN, ganti ke data seluler, atau beralih ke Mode Upload / Solo.`);
+        }
+      }, 15000);
+    }
+
+    function resetRoom() {
+      clearTimeout(state.connectTimer);
+      hideError();
+      try { if (state.dataConn) state.dataConn.close(); } catch (e) {}
+      try { if (state.mediaCall) state.mediaCall.close(); } catch (e) {}
+      try { if (state.peer) state.peer.destroy(); } catch (e) {}
+      state.dataConn = null;
+      state.mediaCall = null;
+      state.peer = null;
+      state.roomCode = '';
+
+      document.getElementById('activeRoomInfo').classList.add('hidden');
+      document.getElementById('roomControls').classList.remove('hidden');
+      document.getElementById('btnResetRoom').classList.add('hidden');
+      document.getElementById('remoteVideo').classList.add('hidden');
+      document.getElementById('remotePlaceholder').classList.remove('hidden');
+      setConnectionStatus('Idle (Belum terhubung)', 'bg-zinc-500');
+    }
+
+    async function createRoom() {
+      resetRoom();
+      if (!state.localStream) await startCamera();
+
+      const code = generateRoomCode();
+      state.roomCode = code;
+      const peerId = `ldrbooth-${code}`;
+
+      setConnectionStatus('Menghubungkan ke server...', 'bg-amber-400 animate-pulse');
+      document.getElementById('btnResetRoom').classList.remove('hidden');
+      startConnectTimeout('Gagal terhubung ke server signaling PeerJS.');
+
+      try {
+        state.peer = new Peer(peerId, PEER_CONFIG);
+      } catch (e) {
+        return showError(`Inisialisasi PeerJS gagal: ${e.message}`);
+      }
+
+      state.peer.on('open', () => {
+        clearTimeout(state.connectTimer);
+        setConnectionStatus('Menunggu pasangan...', 'bg-sky-400 animate-pulse');
+        document.getElementById('roomControls').classList.add('hidden');
+        document.getElementById('activeRoomInfo').classList.remove('hidden');
+        document.getElementById('displayRoomCode').textContent = code;
+        showToast(`Room ${code} siap! Kirim kode atau link ke pasangan.`, '💌');
+      });
+
+      state.peer.on('connection', (conn) => {
+        setupDataConnection(conn);
+      });
+
+      state.peer.on('call', (call) => {
+        state.mediaCall = call;
+        call.answer(state.localStream || undefined);
+        call.on('stream', (remoteStream) => attachRemoteStream(remoteStream));
+      });
+
+      state.peer.on('error', (err) => {
+        showError(`Error PeerJS (${err.type || 'unknown'}): ${err.message || 'Tidak dapat terhubung ke server.'}`);
+      });
+    }
+
+    async function joinRoom() {
+      const code = document.getElementById('joinCodeInput').value.trim().toUpperCase();
+      if (!code || code.length < 4) {
+        return showToast('Masukkan kode room 4-6 karakter dulu.', '⚠️');
+      }
+      resetRoom();
+      if (!state.localStream) await startCamera();
+
+      state.roomCode = code;
+      setConnectionStatus('Menghubungkan ke pasangan...', 'bg-amber-400 animate-pulse');
+      document.getElementById('btnResetRoom').classList.remove('hidden');
+      startConnectTimeout('Tidak bisa menjangkau room tersebut dalam 15 detik.');
+
+      try {
+        state.peer = new Peer(undefined, PEER_CONFIG);
+      } catch (e) {
+        return showError(`Inisialisasi PeerJS gagal: ${e.message}`);
+      }
+
+      state.peer.on('open', () => {
+        const targetId = `ldrbooth-${code}`;
+        const conn = state.peer.connect(targetId, { reliable: true });
+        setupDataConnection(conn);
+
+        if (state.localStream) {
+          const call = state.peer.call(targetId, state.localStream);
+          state.mediaCall = call;
+          call.on('stream', (remoteStream) => attachRemoteStream(remoteStream));
+        }
+      });
+
+      state.peer.on('call', (call) => {
+        state.mediaCall = call;
+        call.answer(state.localStream || undefined);
+        call.on('stream', (remoteStream) => attachRemoteStream(remoteStream));
+      });
+
+      state.peer.on('error', (err) => {
+        showError(`Error koneksi (${err.type || 'unknown'}): ${err.message || 'Pastikan kode room benar dan pasangan masih online.'}`);
+      });
+    }
+
+    function setupDataConnection(conn) {
+      state.dataConn = conn;
+      conn.on('open', () => {
+        clearTimeout(state.connectTimer);
+        hideError();
+        setConnectionStatus('Terhubung!', 'bg-emerald-400');
+        showToast('Yeay! Pasangan berhasil terhubung 💖', '🎉');
+      });
+
+      conn.on('data', (data) => {
+        if (!data || typeof data !== 'object') return;
+        if (data.type === 'snap') {
+          runCountdownAndCapture(false);
+        } else if (data.type === 'theme') {
+          applyTheme(data.value, false);
+        } else if (data.type === 'filter') {
+          applyFilter(data.value, false);
+        } else if (data.type === 'layout') {
+          applyLayout(data.value, false);
+        }
+      });
+
+      conn.on('close', () => {
+        setConnectionStatus('Koneksi terputus', 'bg-zinc-500');
+        document.getElementById('remoteVideo').classList.add('hidden');
+        document.getElementById('remotePlaceholder').classList.remove('hidden');
+      });
+    }
+
+    function attachRemoteStream(stream) {
+      state.remoteStream = stream;
+      const rv = document.getElementById('remoteVideo');
+      rv.srcObject = stream;
+      rv.classList.remove('hidden');
+      document.getElementById('remotePlaceholder').classList.add('hidden');
+    }
+
+    function sendSync(payload) {
+      if (state.dataConn && state.dataConn.open) {
+        try { state.dataConn.send(payload); } catch (e) {}
+      }
+    }
+
+    function copyText(text, successMsg) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(successMsg, '📋');
+      } catch (e) {
+        showToast('Gagal menyalin otomatis, salin manual ya.', '⚠️');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function copyRoomCode() {
+      copyText(state.roomCode, `Kode room ${state.roomCode} disalin!`);
+    }
+
+    function copyInviteLink() {
+      const url = `${window.location.origin}${window.location.pathname}?room=${state.roomCode}`;
+      copyText(url, 'Link undangan berhasil disalin!');
+    }
+
+    // =========================================================
+    // SUARA SHUTTER & EFEK FLASH
+    // =========================================================
+    function playShutterFeedback() {
+      const flash = document.getElementById('flashOverlay');
+      flash.classList.add('active');
+      setTimeout(() => flash.classList.remove('active'), 110);
+
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(620, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(140, ctx.currentTime + 0.08);
+        gain.gain.setValueAtTime(0.18, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.09);
+      } catch (e) {}
+    }
+
+    // =========================================================
+    // PENGAMBILAN FOTO (COUNTDOWN 3-2-1)
+    // =========================================================
+    function triggerCaptureSession() {
+      if (state.isCapturing) return;
+      if (!state.localStream) {
+        startCamera().then(s => {
+          if (s) runCountdownAndCapture(true);
+        });
+        return;
+      }
+      runCountdownAndCapture(true);
+    }
+
+    async function runCountdownAndCapture(broadcast = true) {
+      if (state.isCapturing) return;
+      state.isCapturing = true;
+      if (broadcast) sendSync({ type: 'snap' });
+
+      const overlay = document.getElementById('countdownOverlay');
+      const numEl = document.getElementById('countdownNumber');
+      overlay.classList.remove('hidden');
+
+      for (let i = 0; i < state.layout; i++) {
+        for (let c = 3; c >= 1; c--) {
+          numEl.textContent = c;
+          await new Promise(r => setTimeout(r, 800));
+        }
+        playShutterFeedback();
+        captureSlotFromVideo(i);
+        renderStrip();
+        if (i < state.layout - 1) {
+          numEl.textContent = '💖';
+          await new Promise(r => setTimeout(r, 600));
+        }
+      }
+
+      overlay.classList.add('hidden');
+      state.isCapturing = false;
+      showToast('Photo strip selesai diambil! Cek preview & download.', '🎉');
+    }
+
+    function captureVideoToImage(videoEl, mirror = false) {
+      if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return null;
+      const c = document.createElement('canvas');
+      c.width = videoEl.videoWidth;
+      c.height = videoEl.videoHeight;
+      const ctx = c.getContext('2d');
+      if (mirror) {
+        ctx.translate(c.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(videoEl, 0, 0, c.width, c.height);
+      const img = new Image();
+      img.src = c.toDataURL('image/jpeg', 0.92);
+      return img;
+    }
+
+    function captureSlotFromVideo(index) {
+      const localVid = document.getElementById('localVideo');
+      const remoteVid = document.getElementById('remoteVideo');
+
+      const meImg = captureVideoToImage(localVid, state.isMirrored);
+      if (meImg) {
+        meImg.onload = () => renderStrip();
+        state.slots[index].me = meImg;
+      }
+      if (remoteVid && !remoteVid.classList.contains('hidden')) {
+        const partnerImg = captureVideoToImage(remoteVid, true);
+        if (partnerImg) {
+          partnerImg.onload = () => renderStrip();
+          state.slots[index].partner = partnerImg;
+        }
+      }
+      renderManualSlots();
+    }
+
+    function clearCapturedPhotos() {
+      state.slots = [
+        { me: null, partner: null },
+        { me: null, partner: null },
+        { me: null, partner: null },
+        { me: null, partner: null }
+      ];
+      renderManualSlots();
+      renderStrip();
+      showToast('Semua foto di strip telah dikosongkan.', '🧹');
+    }
+
+    // =========================================================
+    // MODE UPLOAD / SOLO (SLOT MANUAL)
+    // =========================================================
+    function renderManualSlots() {
+      const container = document.getElementById('manualSlotsContainer');
+      if (!container) return;
+      container.innerHTML = '';
+
+      for (let i = 0; i < state.layout; i++) {
+        const hasMe = !!state.slots[i].me;
+        const hasPartner = !!state.slots[i].partner;
+
+        const row = document.createElement('div');
+        row.className = 'p-3 rounded-2xl bg-black/30 border border-white/10 space-y-2.5';
+        row.innerHTML = `
+          <div class="text-xs font-semibold text-zinc-300">Pose #${i + 1}</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-white/5 border border-white/10">
+              <span class="text-xs text-zinc-300 truncate">${hasMe ? '✅ Kamu terisi' : 'Slot Kamu'}</span>
+              <div class="flex gap-1.5 shrink-0">
+                <button onclick="snapSoloSlot(${i}, 'me')" class="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-[11px] text-rose-200 font-medium">Jepret</button>
+                <label class="cursor-pointer px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-white font-medium">
+                  Upload <input type="file" accept="image/*" class="hidden" onchange="handleFileUpload(event, ${i}, 'me')" />
+                </label>
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-white/5 border border-white/10">
+              <span class="text-xs text-zinc-300 truncate">${hasPartner ? '✅ Pasangan terisi' : 'Slot Pasangan'}</span>
+              <div class="flex gap-1.5 shrink-0">
+                <button onclick="snapSoloSlot(${i}, 'partner')" class="px-2.5 py-1 rounded-lg bg-fuchsia-500/20 hover:bg-fuchsia-500/30 text-[11px] text-fuchsia-200 font-medium">Jepret</button>
+                <label class="cursor-pointer px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-white font-medium">
+                  Upload <input type="file" accept="image/*" class="hidden" onchange="handleFileUpload(event, ${i}, 'partner')" />
+                </label>
+              </div>
+            </div>
+          </div>
+        `;
+        container.appendChild(row);
+      }
+    }
+
+    function handleFileUpload(event, index, who) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          state.slots[index][who] = img;
+          renderManualSlots();
+          renderStrip();
+          showToast(`Foto ${who === 'me' ? 'Kamu' : 'Pasangan'} Pose #${index + 1} ditambahkan.`, '🖼️');
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    async function snapSoloSlot(index, who) {
+      if (!state.localStream) {
+        const s = await startCamera();
+        if (!s) return;
+      }
+      playShutterFeedback();
+      const localVid = document.getElementById('localVideo');
+      const img = captureVideoToImage(localVid, state.isMirrored);
+      if (img) {
+        img.onload = () => {
+          state.slots[index][who] = img;
+          renderManualSlots();
+          renderStrip();
+        };
+      }
+    }
+
+    // =========================================================
+    // KUSTOMISASI TEMA, LAYOUT, FILTER
+    // =========================================================
+    function initThemeButtons() {
+      const wrap = document.getElementById('themeButtons');
+      wrap.innerHTML = '';
+      Object.entries(THEMES).forEach(([key, t]) => {
+        const btn = document.createElement('button');
+        btn.dataset.theme = key;
+        btn.title = t.label;
+        btn.onclick = () => setTheme(key);
+        btn.className = `theme-btn h-10 rounded-xl border-2 transition flex items-center justify-center ${state.theme === key ? 'border-rose-400 scale-105' : 'border-white/15 opacity-80 hover:opacity-100'}`;
+        btn.style.background = t.swatch;
+        wrap.appendChild(btn);
+      });
+    }
+
+    function setLayout(n) { applyLayout(n, true); }
+    function applyLayout(n, sync) {
+      state.layout = n;
+      document.querySelectorAll('.layout-btn').forEach(btn => {
+        const active = Number(btn.dataset.layout) === n;
+        btn.className = `layout-btn py-2 rounded-xl text-xs font-semibold border transition ${active ? 'border-rose-400 bg-rose-500/20 text-rose-200' : 'border-white/10 bg-white/5 text-zinc-300'}`;
+      });
+      renderManualSlots();
+      renderStrip();
+      if (sync) sendSync({ type: 'layout', value: n });
+    }
+
+    function setTheme(key) { applyTheme(key, true); }
+    function applyTheme(key, sync) {
+      state.theme = key;
+      document.querySelectorAll('.theme-btn').forEach(btn => {
+        const active = btn.dataset.theme === key;
+        btn.className = `theme-btn h-10 rounded-xl border-2 transition flex items-center justify-center ${active ? 'border-rose-400 scale-105' : 'border-white/15 opacity-80 hover:opacity-100'}`;
+      });
+      renderStrip();
+      if (sync) sendSync({ type: 'theme', value: key });
+    }
+
+    function setFilter(key) { applyFilter(key, true); }
+    function applyFilter(key, sync) {
+      state.filter = key;
+      document.querySelectorAll('.filter-btn').forEach(btn => {
+        const active = btn.dataset.filter === key;
+        btn.className = `filter-btn py-2 rounded-xl text-xs font-medium border transition ${active ? 'border-rose-400 bg-rose-500/20 text-rose-200' : 'border-white/10 bg-white/5 text-zinc-300'}`;
+      });
+      const filterClass = `filter-${key}`;
+      ['localVideo', 'remoteVideo'].forEach(id => {
+        const el = document.getElementById(id);
+        el.classList.remove('filter-normal', 'filter-bw', 'filter-vintage', 'filter-soft');
+        el.classList.add(filterClass);
+      });
+      renderStrip();
+      if (sync) sendSync({ type: 'filter', value: key });
+    }
+
+    // =========================================================
+    // RENDER PHOTO STRIP DI CANVAS HTML5 (RESOLUSI TINGGI)
+    // =========================================================
+    function drawCoverImage(ctx, img, x, y, w, h) {
+      const imgRatio = img.width / img.height;
+      const boxRatio = w / h;
+      let sx = 0, sy = 0, sw = img.width, sh = img.height;
+      if (imgRatio > boxRatio) {
+        sw = img.height * boxRatio;
+        sx = (img.width - sw) / 2;
+      } else {
+        sh = img.width / boxRatio;
+        sy = (img.height - sh) / 2;
+      }
+      ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+    }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    }
+
+    function renderStrip() {
+      const canvas = document.getElementById('stripCanvas');
+      const ctx = canvas.getContext('2d');
+      const theme = THEMES[state.theme] || THEMES.midnight;
+
+      const pad = 42;
+      const gap = 18;
+      const cellW = 360;
+      const cellH = 420;
+      const footerH = 128;
+
+      const totalW = pad * 2 + cellW * 2 + gap;
+      const totalH = pad + state.layout * (cellH + gap) - gap + footerH + 20;
+
+      canvas.width = totalW;
+      canvas.height = totalH;
+
+      // Background Frame
+      ctx.fillStyle = theme.bg;
+      ctx.fillRect(0, 0, totalW, totalH);
+
+      // Render tiap baris foto
+      for (let i = 0; i < state.layout; i++) {
+        const y = pad + i * (cellH + gap);
+        const cells = [
+          { x: pad, img: state.slots[i].me, label: 'Kamu' },
+          { x: pad + cellW + gap, img: state.slots[i].partner, label: 'Pasangan' }
+        ];
+
+        cells.forEach(cell => {
+          ctx.save();
+          roundRect(ctx, cell.x, y, cellW, cellH, 16);
+          ctx.clip();
+
+          if (cell.img) {
+            ctx.filter = FILTER_CSS[state.filter] || 'none';
+            drawCoverImage(ctx, cell.img, cell.x, y, cellW, cellH);
+            ctx.filter = 'none';
+          } else {
+            ctx.fillStyle = theme.border;
+            ctx.fillRect(cell.x, y, cellW, cellH);
+            ctx.fillStyle = theme.sub;
+            ctx.font = '600 22px Inter, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`Pose #${i + 1}`, cell.x + cellW / 2, y + cellH / 2 - 14);
+            ctx.font = '400 17px Inter, sans-serif';
+            ctx.fillText(cell.label, cell.x + cellW / 2, y + cellH / 2 + 18);
+          }
+          ctx.restore();
+        });
+      }
+
+      // Footer Caption & Tanggal
+      const caption = (document.getElementById('captionInput').value || 'Us & Distance • 2026').trim();
+      const dateStr = new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+      const footerCenterY = totalH - footerH / 2 - 6;
+
+      ctx.fillStyle = theme.text;
+      ctx.font = 'italic 600 32px "Playfair Display", Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(caption, totalW / 2, footerCenterY - 14);
+
+      ctx.fillStyle = theme.sub;
+      ctx.font = '500 18px Inter, sans-serif';
+      ctx.fillText(`${dateStr}  •  LDR Photo Booth`, totalW / 2, footerCenterY + 26);
+    }
+
+    function downloadStrip() {
+      renderStrip();
+      const canvas = document.getElementById('stripCanvas');
+      const link = document.createElement('a');
+      link.download = `photo-booth-ldr-${Date.now()}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      showToast('Photo strip PNG berhasil diunduh!', '⬇️');
+    }
+  </script>
+</body>
+</html>
